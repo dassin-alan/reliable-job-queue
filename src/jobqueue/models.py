@@ -60,3 +60,4 @@ class Job:
     last_error: str | None
     created_at: datetime.datetime
     updated_at: datetime.datetime
+    lease_token: str | None = None

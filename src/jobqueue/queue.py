@@ -106,14 +106,22 @@ class JobQueue:
 
     # ------------------------------------------------------------------- claim
     def claim(self, worker_id, lease_seconds=30):
+        """Legacy callers must keep owner IDs unique across process incarnations."""
+        return self._claim(worker_id, lease_seconds, None)
+
+    def claim_with_lease(self, worker_id, lease_seconds=30):
+        """Require the returned token for all acknowledgements of this attempt."""
+        return self._claim(worker_id, lease_seconds, uuid.uuid4().hex)
+
+    def _claim(self, worker_id, lease_seconds, token):
         self._validate_worker_id(worker_id)
         self._validate_lease_seconds(lease_seconds)
-        now = self._clock.now()
-        now_iso = self._clock.format(now)
-        expires_iso = self._clock.format(
-            now + datetime.timedelta(seconds=lease_seconds)
-        )
         with self._storage.transaction() as conn:
+            now = self._clock.now()
+            now_iso = self._clock.format(now)
+            expires_iso = self._clock.format(
+                now + datetime.timedelta(seconds=lease_seconds)
+            )
             row = conn.execute(
                 "SELECT id FROM jobs WHERE status='pending' AND available_at<=? "
                 "ORDER BY available_at, created_at, id LIMIT 1",
@@ -122,10 +130,10 @@ class JobQueue:
             if row is None:
                 return None
             cur = conn.execute(
-                "UPDATE jobs SET status='running', lease_owner=?, "
+                "UPDATE jobs SET status='running', lease_owner=?, lease_token=?, "
                 "lease_expires_at=?, updated_at=? WHERE id=? AND status='pending' "
                 "AND available_at<=?",
-                (worker_id, expires_iso, now_iso, row["id"], now_iso),
+                (worker_id, token, expires_iso, now_iso, row["id"], now_iso),
             )
             if cur.rowcount != 1:
                 return None
@@ -135,33 +143,33 @@ class JobQueue:
             return self._job_from_row(job_row)
 
     # --------------------------------------------------------------------- ack
-    def ack(self, job_id, worker_id):
-        now_iso = self._clock.now_iso()
+    def ack(self, job_id, worker_id, *, lease_token=None):
         with self._storage.transaction() as conn:
+            now_iso = self._clock.now_iso()
             cur = conn.execute(
-                "UPDATE jobs SET status='succeeded', lease_owner=NULL, "
-                "lease_expires_at=NULL, updated_at=? WHERE id=? AND lease_owner=? "
+                "UPDATE jobs SET status='succeeded', lease_owner=NULL, lease_token=NULL, "
+                "lease_expires_at=NULL, updated_at=? WHERE id=? AND lease_owner=? AND lease_token IS ? "
                 "AND status='running' AND lease_expires_at>?",
-                (now_iso, job_id, worker_id, now_iso),
+                (now_iso, job_id, worker_id, lease_token, now_iso),
             )
             if cur.rowcount == 1:
                 return
-            self._raise_claim_error(conn, job_id, worker_id, now_iso)
+            self._raise_claim_error(conn, job_id, worker_id, lease_token, now_iso)
 
     # --------------------------------------------------------------------- fail
-    def fail(self, job_id, worker_id, error):
+    def fail(self, job_id, worker_id, error, *, lease_token=None):
         error_str = _safe_error(error)
-        now = self._clock.now()
-        now_iso = self._clock.format(now)
         with self._storage.transaction() as conn:
+            now = self._clock.now()
+            now_iso = self._clock.format(now)
             cur = conn.execute(
                 "UPDATE jobs SET attempts=attempts+1, last_error=?, updated_at=? "
-                "WHERE id=? AND lease_owner=? AND status='running' "
+                "WHERE id=? AND lease_owner=? AND lease_token IS ? AND status='running' "
                 "AND lease_expires_at>?",
-                (error_str, now_iso, job_id, worker_id, now_iso),
+                (error_str, now_iso, job_id, worker_id, lease_token, now_iso),
             )
             if cur.rowcount != 1:
-                self._raise_claim_error(conn, job_id, worker_id, now_iso)
+                self._raise_claim_error(conn, job_id, worker_id, lease_token, now_iso)
                 return
             row = conn.execute(
                 "SELECT attempts, max_attempts FROM jobs WHERE id=?", (job_id,)
@@ -170,7 +178,7 @@ class JobQueue:
             max_attempts = row["max_attempts"]
             if attempts >= max_attempts:
                 conn.execute(
-                    "UPDATE jobs SET status='dead', lease_owner=NULL, "
+                    "UPDATE jobs SET status='dead', lease_owner=NULL, lease_token=NULL, "
                     "lease_expires_at=NULL, last_error=?, updated_at=? WHERE id=?",
                     (error_str, now_iso, job_id),
                 )
@@ -179,7 +187,7 @@ class JobQueue:
                     now + datetime.timedelta(seconds=_backoff_seconds(attempts))
                 )
                 conn.execute(
-                    "UPDATE jobs SET status='pending', lease_owner=NULL, "
+                    "UPDATE jobs SET status='pending', lease_owner=NULL, lease_token=NULL, "
                     "lease_expires_at=NULL, available_at=?, last_error=?, "
                     "updated_at=? WHERE id=?",
                     (available_at, error_str, now_iso, job_id),
@@ -187,10 +195,10 @@ class JobQueue:
 
     # ---------------------------------------------------------- crash recovery
     def requeue_expired(self):
-        now = self._clock.now()
-        now_iso = self._clock.format(now)
         count = 0
         with self._storage.transaction() as conn:
+            now = self._clock.now()
+            now_iso = self._clock.format(now)
             rows = conn.execute(
                 "SELECT id, attempts, max_attempts, lease_owner FROM jobs "
                 "WHERE status='running' AND lease_expires_at IS NOT NULL "
@@ -212,7 +220,7 @@ class JobQueue:
                 )
                 cur = conn.execute(
                     "UPDATE jobs SET status=?, attempts=?, last_error=?, "
-                    "lease_owner=NULL, lease_expires_at=NULL, "
+                    "lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL, "
                     "available_at=COALESCE(?, available_at), updated_at=? "
                     "WHERE id=? AND status='running' AND lease_expires_at<=?",
                     (status, new_attempts, message, available_at, now_iso,
@@ -266,6 +274,7 @@ class JobQueue:
             max_attempts=row["max_attempts"],
             available_at=self._parse_dt(row["available_at"]),
             lease_owner=row["lease_owner"],
+            lease_token=row["lease_token"],
             lease_expires_at=self._clock.parse(row["lease_expires_at"]),
             last_error=row["last_error"],
             created_at=self._parse_dt(row["created_at"]),
@@ -279,7 +288,7 @@ class JobQueue:
         return parsed
 
     # ------------------------------------------------------------ diagnostics
-    def _raise_claim_error(self, conn, job_id, worker_id, now_iso):
+    def _raise_claim_error(self, conn, job_id, worker_id, lease_token, now_iso):
         row = conn.execute(
             "SELECT * FROM jobs WHERE id=?", (job_id,)
         ).fetchone()
@@ -288,7 +297,7 @@ class JobQueue:
         job = self._job_from_row(row)
         if job.status != "running":
             raise InvalidJobState(job_id, job.status, "running")
-        if job.lease_owner != worker_id:
+        if job.lease_owner != worker_id or job.lease_token != lease_token:
             raise LeaseOwnershipError(job_id, worker_id, job.lease_owner)
         if job.lease_expires_at is None or job.lease_expires_at <= self._parse_dt(now_iso):
             raise LeaseExpired(job_id, job.lease_expires_at)

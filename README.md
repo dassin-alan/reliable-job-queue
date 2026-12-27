@@ -1,8 +1,24 @@
 # Reliable Job Queue
 
+**A delayed acknowledgement from a stopped worker can arrive after its name has been reused.** [Case study and design decisions](docs/engineering.md) · [Project origins](PROVENANCE.md) · [CI runs](https://github.com/dassin-alan/reliable-job-queue/actions/workflows/ci.yml)
+
 [简体中文](README.zh-CN.md)
 
 Use SQLite to persist JSON jobs, deduplicate submissions and claim work under time-limited leases.
+
+Worker checks each attempt automatically. For a custom consumer, pass the same token to ack or fail. Legacy claim still requires unique process names.
+
+~~~python
+from jobqueue import JobQueue
+
+queue = JobQueue(":memory:")
+queue.enqueue({"file": "example"})
+job = queue.claim_with_lease("reader")
+queue.ack(job.id, "reader", lease_token=job.lease_token)
+queue.close()
+~~~
+
+[See the process and fault injection results](docs/benchmark.md)
 
 ## Try it
 
