@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     max_attempts INTEGER NOT NULL DEFAULT 3,
     available_at TEXT NOT NULL,
     lease_owner TEXT,
+    lease_token TEXT,
     lease_expires_at TEXT,
     last_error TEXT,
     created_at TEXT NOT NULL,
@@ -73,6 +74,11 @@ class Storage:
             conn = self._connect()
             try:
                 conn.executescript(SCHEMA)
+                # Serialize upgrades when several workers open an existing database.
+                with self._write_txn(conn):
+                    columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+                    if "lease_token" not in columns:
+                        conn.execute("ALTER TABLE jobs ADD COLUMN lease_token TEXT")
             finally:
                 conn.close()
 

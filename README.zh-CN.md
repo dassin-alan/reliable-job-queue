@@ -1,8 +1,24 @@
 # Reliable Job Queue
 
+[工程案例与设计取舍](docs/engineering.md) · [项目来源与贡献范围](PROVENANCE.md) · [持续集成记录](https://github.com/dassin-alan/reliable-job-queue/actions/workflows/ci.yml)
+
 [English](README.md)
 
 通过 SQLite 保存 JSON 任务，按幂等键去重，用有期限的租约领取工作。
+
+新版 Worker 会核对每次领取的租约标识。自行调度时，使用下面的接口并把同一标识传给 ack 或 fail。旧接口 claim 仍要求每个进程使用唯一名称。
+
+~~~python
+from jobqueue import JobQueue
+
+queue = JobQueue(":memory:")
+queue.enqueue({"file": "example"})
+job = queue.claim_with_lease("reader")
+queue.ack(job.id, "reader", lease_token=job.lease_token)
+queue.close()
+~~~
+
+[查看并发与故障注入实测](docs/benchmark.md)
 
 ## 快速开始
 
