@@ -20,6 +20,10 @@ queue.close()
 
 [查看并发与故障注入实测](docs/benchmark.md)
 
+0.3.0 允许多线程共用同一个 `:memory:` 实例。建议先等待消费者退出再关闭，关闭后继续访问会抛出 `sqlite3.ProgrammingError`。文件数据库仍按操作独立连接。租约到期无法中止处理函数，外部操作应按任务 ID 去重，详见[并发与超时边界](docs/concurrency.md)。
+
+四组控制变量实验每轮 400 项、每组五轮。共完成 8,000 项任务，注入 200 次重试，数据库中未出现重复完成。运行 `python examples/benchmark_matrix.py` 可复现。
+
 ## 快速开始
 
 在干净的 Python 3.12+ 虚拟环境中从仓库根目录运行。构建使用 setuptools，运行仅依赖标准库。

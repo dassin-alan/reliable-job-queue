@@ -8,9 +8,16 @@ import platform
 import sqlite3
 import tempfile
 import time
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
 from jobqueue import JobQueue
+
+
+def percentiles(values):
+    ordered = sorted(values)
+    return {f"p{p}": round(ordered[math.ceil(len(ordered)*p/100)-1], 3)
+            for p in (50, 95, 99)}
 
 
 def drain(db, fail_every):
@@ -29,7 +36,7 @@ def drain(db, fail_every):
                 queue.fail(job.id, worker, "injected", lease_token=job.lease_token)
             else:
                 queue.ack(job.id, worker, lease_token=job.lease_token)
-                finished.append(job.id)
+                finished.append((job.id, time.perf_counter()))
     finally:
         queue.close()
     return durations, deliveries, finished
@@ -39,8 +46,15 @@ def measure(args):
     with tempfile.TemporaryDirectory() as tmp:
         db = os.path.join(tmp, "measure.db")
         queue = JobQueue(db)
-        expected = {queue.enqueue({"i": i, "padding": "x" * args.padding})
-                    for i in range(args.jobs)}
+        submitted = {}
+        injected = set()
+        for i in range(args.jobs):
+            started = time.perf_counter()
+            key = queue.enqueue({"i": i, "padding": "x" * args.padding})
+            submitted[key] = started
+            if args.fail_every and i % args.fail_every == 0:
+                injected.add(key)
+        expected = set(submitted)
         samples, attempts, finished = [], [], []
         start = time.perf_counter()
         with ProcessPoolExecutor(args.workers, mp_context=mp.get_context("spawn")) as pool:
@@ -58,15 +72,20 @@ def measure(args):
         elapsed = time.perf_counter() - start
         stats = queue.stats()
         queue.close()
-        if set(finished) != expected or len(finished) != len(expected) or stats["succeeded"] != len(expected):
+        if (set(dict(finished)) != expected or len(finished) != len(expected)
+                or stats["succeeded"] != len(expected) or stats["total"] != len(expected)):
             raise RuntimeError("missing or duplicate completion")
-        samples.sort()
+        counts = Counter(attempts)
+        if counts != Counter(expected) + Counter(injected):
+            raise RuntimeError("unexpected delivery count for a job")
+        # perf_counter uses a common monotonic clock across processes on Python 3.12+.
+        end_to_end = [(end - submitted[key]) * 1000 for key, end in finished]
         return dict(jobs=len(expected), workers=args.workers, padding_bytes=args.padding,
                     fail_every=args.fail_every, deliveries=len(attempts),
                     redeliveries=len(attempts) - len(expected), missing=0, duplicate_completions=0,
                     seconds=round(elapsed, 4), jobs_per_second=round(len(expected) / elapsed, 2),
-                    claim_ms={f"p{p}": round(samples[math.ceil(len(samples)*p/100)-1], 3)
-                              for p in (50, 95, 99)})
+                    retried_jobs=sum(n > 1 for n in counts.values()), terminal=stats,
+                    claim_ms=percentiles(samples), end_to_end_ms=percentiles(end_to_end))
 
 
 if __name__ == "__main__":

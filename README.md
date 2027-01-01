@@ -20,6 +20,10 @@ queue.close()
 
 [See the process and fault injection results](docs/benchmark.md)
 
+In 0.3.0, threads can share one `:memory:` instance. Join consumers before closing it. Later operations raise `sqlite3.ProgrammingError`. File databases retain per-operation connections. A lease deadline cannot cancel a handler. Use idempotent effects and [plan for redelivery](docs/concurrency.md).
+
+The four controlled configurations use 400 jobs per run, five runs each. They completed 8,000 jobs with 200 injected retries and zero duplicate database completions. Run `python examples/benchmark_matrix.py` to repeat the experiment.
+
 ## Try it
 
 Use Python 3.12+ in a fresh virtual environment. The package uses the standard library at runtime. Installation needs setuptools. Run from the repository root.
