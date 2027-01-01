@@ -87,7 +87,8 @@ class Storage:
             self._db_path,
             timeout=BUSY_TIMEOUT_MS / 1000.0,
             isolation_level=None,
-            check_same_thread=True,
+            # Only the shared in-memory connection is serialized by the instance lock.
+            check_same_thread=self._memory_lock is None,
         )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
@@ -149,7 +150,6 @@ class Storage:
 
     def close(self):
         if self._memory_lock is not None:
-            try:
+            # Wait for the current reader or writer. sqlite3.close() is idempotent.
+            with self._memory_lock:
                 self._mem_conn.close()
-            except Exception:
-                pass
