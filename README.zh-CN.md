@@ -43,3 +43,5 @@ python -m unittest discover -v
 [Architecture](docs/architecture.md) · [State machine](docs/state-machine.md) · [Delivery](docs/delivery-semantics.md) · [Concurrency](docs/concurrency.md)
 
 src/ 包含实现，examples/ 提供可执行示例，tests/ 保存回归测试。此快照整理自本地工程基准与修复代码。本次未新增许可。
+
+运行 `python examples/contended_recovery.py`，复现过期租约的迟到签收，再观察四个 SQLite 连接竞争领取的次数和延迟。时钟为模拟值，数据库操作为真实执行。

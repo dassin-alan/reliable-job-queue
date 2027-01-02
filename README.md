@@ -43,3 +43,7 @@ Start with the in-memory worker, then run twenty consumers against a temporary d
 [Architecture](docs/architecture.md) · [State machine](docs/state-machine.md) · [Delivery](docs/delivery-semantics.md) · [Concurrency](docs/concurrency.md)
 
 The implementation is in src/, runnable examples are in examples/, and tests/ holds the regression suite. This snapshot packages a local engineering benchmark with its fixes. No additional license is assigned here.
+
+## Run a late acknowledgement against the replacement lease
+
+After installation run `python examples/contended_recovery.py`. An injected clock reaches expiry and the retry boundary. A reused worker ID then attempts to acknowledge the replacement with an old lease token. Four real connections contend for 40 more jobs on a temporary SQLite file. The output reports worker counts and nearest-rank claim latency in milliseconds, excluding empty reads and acknowledgements. Lock fairness and exactly-once external effects remain outside the contract.
